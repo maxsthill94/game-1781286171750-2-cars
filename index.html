@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>2 Cars</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d1b2a;
+    }
+
+    #game-container {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0d1b2a;
+    }
+
+    canvas {
+      display: block;
+      max-width: 100%;
+      max-height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="game"></canvas>
+  </div>
+
+  <script>
+(function () {
+  'use strict';
+
+  // ─── Constants ───────────────────────────────────────────────────────────
+  const CANVAS_W = 360;
+  const CANVAS_H = 640;
+  const BG_COLOR = '#0d1b2a';
+  const DIVIDER_COLOR = '#1a2f45';
+
+  const LEFT_CAR_COLOR = '#00d4d4';
+  const RIGHT_CAR_COLOR = '#ff6b4a';
+  const CIRCLE_COLOR = '#ffd700';
+  const SQUARE_COLOR = '#e8294a';
+
+  const SCORE_COLOR = '#ffffff';
+  const GO_OVERLAY_COLOR = 'rgba(13, 27, 42, 0.92)';
+  const GO_TITLE_COLOR = SQUARE_COLOR;
+  const GO_SCORE_COLOR = '#ffd700';
+  const GO_RESTART_COLOR = '#00d4d4';
+
+  const CAR_Y_RATIO = 0.85;
+  const CAR_W = 36;
+  const CAR_H = 52;
+  const OBJ_SIZE = 44;
+  const OBJ_HALF = OBJ_SIZE / 2;
+
+  const INITIAL_SPAWN_INTERVAL = 1800;
+  const MIN_SPAWN_INTERVAL = 550;
+  const INITIAL_SCROLL_SPEED = 2.2;
+  const MAX_SCROLL_SPEED = 6.5;
+  const RAMP_DURATION = 30000;
+
+  const POP_DURATION = 250;
+  const RED_FLASH_DURATION = 350;
+  const CAR_LERP = 0.2;
+
+  // ─── Canvas setup ────────────────────────────────────────────────────────
+  const container = document.getElementById('game-container');
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  canvas.width = CANVAS_W;
+  canvas.height = CANVAS_H;
+
+  function resizeCanvas() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const aspect = CANVAS_W / CANVAS_H;
+    let w, h;
+
+    if (vw / vh < aspect) {
+      w = vw;
+      h = vw / aspect;
+    } else {
+      h = vh;
+      w = vh * aspect;
+    }
+
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+  }
+
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+
+  // ─── Lane geometry ───────────────────────────────────────────────────────
+  const TRACK_W = CANVAS_W / 2;
+  const LANE_W = TRACK_W / 2;
+
+  function laneCenterX(trackIndex, laneIndex) {
+    const trackLeft = trackIndex * TRACK_W;
+    return trackLeft + LANE_W * 0.5 + laneIndex * LANE_W;
+  }
+
+  const CAR_Y = CANVAS_H * CAR_Y_RATIO;
+
+  // ─── Game state ────────────────────────────────────────────────────────────
+  let state = 'waiting'; // waiting | playing | gameover
+  let score = 0;
+  let highScore = 0;
+  let elapsed = 0;
+  let lastTimestamp = 0;
+
+  let leftLane = 0;
+  let rightLane = 0;
+  let leftCar = { currentX: 0, targetX: 0 };
+  let rightCar = { currentX: 0, targetX: 0 };
+
+  let leftObjects = [];
+  let rightObjects = [];
+
+  let leftSpawnTimer = 0;
+  let rightSpawnTimer = 0;
+  let leftNextSpawn = INITIAL_SPAWN_INTERVAL;
+  let rightNextSpawn = INITIAL_SPAWN_INTERVAL;
+
+  let leftPopTimer = 0;
+  let rightPopTimer = 0;
+  let redFlashTimer = 0;
+
+  // ─── Helpers ─────────────────────────────────────────────────────────────
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function getScrollSpeed() {
+    const t = clamp(elapsed / RAMP_DURATION, 0, 1);
+    return lerp(INITIAL_SCROLL_SPEED, MAX_SCROLL_SPEED, t);
+  }
+
+  function getSpawnInterval() {
+    const t = clamp(elapsed / RAMP_DURATION, 0, 1);
+    return lerp(INITIAL_SPAWN_INTERVAL, MIN_SPAWN_INTERVAL, t);
+  }
+
+  function randomObjectType() {
+    return Math.random() < 0.55 ? 'circle' : 'square';
+  }
+
+  function spawnObject(trackIndex) {
+    const lane = Math.random() < 0.5 ? 0 : 1;
+    return {
+      lane: lane,
+      x: laneCenterX(trackIndex, lane),
+      y: -OBJ_HALF,
+      type: randomObjectType(),
+      collected: false,
+      missed: false
+    };
+  }
+
+  function resetCarPositions() {
+    leftLane = 0;
+    rightLane = 0;
+    leftCar.currentX = laneCenterX(0, 0);
+    leftCar.targetX = leftCar.currentX;
+    rightCar.currentX = laneCenterX(1, 0);
+    rightCar.targetX = rightCar.currentX;
+  }
+
+  function updateCars() {
+    leftCar.currentX += (leftCar.targetX - leftCar.currentX) * CAR_LERP;
+    rightCar.currentX += (rightCar.targetX - rightCar.currentX) * CAR_LERP;
+  }
+
+  function resetGame() {
+    score = 0;
+    elapsed = 0;
+    resetCarPositions();
+    leftObjects = [];
+    rightObjects = [];
+    leftSpawnTimer = 0;
+    rightSpawnTimer = 0;
+    leftNextSpawn = INITIAL_SPAWN_INTERVAL * (0.7 + Math.random() * 0.6);
+    rightNextSpawn = INITIAL_SPAWN_INTERVAL * (0.7 + Math.random() * 0.6);
+    leftPopTimer = 0;
+    rightPopTimer = 0;
+    redFlashTimer = 0;
+    lastTimestamp = 0;
+  }
+
+  function startPlaying() {
+    resetGame();
+    state = 'playing';
+  }
+
+  function triggerGameOver() {
+    if (state !== 'playing') return;
+    state = 'gameover';
+    if (score > highScore) highScore = score;
+  }
+
+  // ─── Collision (AABB) ──────────────────────────────────────────────────────
+  function carBounds(trackIndex) {
+    const lane = trackIndex === 0 ? leftLane : rightLane;
+    const cx = laneCenterX(trackIndex, lane);
+    return {
+      left: cx - CAR_W / 2,
+      right: cx + CAR_W / 2,
+      top: CAR_Y - CAR_H / 2,
+      bottom: CAR_Y + CAR_H / 2
+    };
+  }
+
+  function objectBounds(obj) {
+    return {
+      left: obj.x - OBJ_HALF,
+      right: obj.x + OBJ_HALF,
+      top: obj.y - OBJ_HALF,
+      bottom: obj.y + OBJ_HALF
+    };
+  }
+
+  function aabbOverlap(a, b) {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  }
+
+  // ─── Update logic ──────────────────────────────────────────────────────────
+  function updateObjects(objects, trackIndex, dt) {
+    const speed = getScrollSpeed();
+    const car = carBounds(trackIndex);
+
+    for (let i = objects.length - 1; i >= 0; i--) {
+      const obj = objects[i];
+      if (obj.collected || obj.missed) {
+        objects.splice(i, 1);
+        continue;
+      }
+
+      obj.y += speed * (dt / 16.67);
+
+      if (obj.type === 'circle') {
+        const inLane = obj.lane === (trackIndex === 0 ? leftLane : rightLane);
+        if (inLane && aabbOverlap(objectBounds(obj), car)) {
+          obj.collected = true;
+          score++;
+          if (trackIndex === 0) leftPopTimer = POP_DURATION;
+          else rightPopTimer = POP_DURATION;
+          objects.splice(i, 1);
+          continue;
+        }
+      } else if (obj.type === 'square') {
+        const inLane = obj.lane === (trackIndex === 0 ? leftLane : rightLane);
+        if (inLane && aabbOverlap(objectBounds(obj), car)) {
+          redFlashTimer = RED_FLASH_DURATION;
+          triggerGameOver();
+          return;
+        }
+      }
+
+      if (obj.y - OBJ_HALF > CANVAS_H) {
+        if (obj.type === 'circle') {
+          triggerGameOver();
+          return;
+        }
+        objects.splice(i, 1);
+      }
+    }
+  }
+
+  function update(dt) {
+    if (state !== 'playing') return;
+
+    elapsed += dt;
+    const interval = getSpawnInterval();
+
+    leftSpawnTimer += dt;
+    if (leftSpawnTimer >= leftNextSpawn) {
+      leftObjects.push(spawnObject(0));
+      leftSpawnTimer = 0;
+      leftNextSpawn = interval * (0.75 + Math.random() * 0.5);
+    }
+
+    rightSpawnTimer += dt;
+    if (rightSpawnTimer >= rightNextSpawn) {
+      rightObjects.push(spawnObject(1));
+      rightSpawnTimer = 0;
+      rightNextSpawn = interval * (0.75 + Math.random() * 0.5);
+    }
+
+    updateObjects(leftObjects, 0, dt);
+    if (state !== 'playing') return;
+    updateObjects(rightObjects, 1, dt);
+
+    if (leftPopTimer > 0) leftPopTimer = Math.max(0, leftPopTimer - dt);
+    if (rightPopTimer > 0) rightPopTimer = Math.max(0, rightPopTimer - dt);
+    if (redFlashTimer > 0) redFlashTimer = Math.max(0, redFlashTimer - dt);
+  }
+
+  // ─── Drawing helpers ───────────────────────────────────────────────────────
+  function clearShadow() {
+    ctx.shadowBlur = 0;
+    ctx.shadowColor = 'transparent';
+  }
+
+  function drawBackground() {
+    clearShadow();
+    ctx.fillStyle = BG_COLOR;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+    ctx.strokeStyle = DIVIDER_COLOR;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(CANVAS_W / 2, 0);
+    ctx.lineTo(CANVAS_W / 2, CANVAS_H);
+    ctx.stroke();
+
+    for (let t = 0; t < 2; t++) {
+      const trackLeft = t * TRACK_W;
+      const midX = trackLeft + LANE_W;
+      ctx.strokeStyle = DIVIDER_COLOR;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(midX, 0);
+      ctx.lineTo(midX, CANVAS_H);
+      ctx.stroke();
+    }
+  }
+
+  function drawCar(car, color, popTimer) {
+    const cx = car.currentX;
+    const cy = CAR_Y;
+
+    let scale = 1;
+    if (popTimer > 0) {
+      const t = popTimer / POP_DURATION;
+      scale = 1 + 0.25 * Math.sin((1 - t) * Math.PI);
+    }
+
+    const w = CAR_W * scale;
+    const h = CAR_H * scale;
+
+    ctx.save();
+    clearShadow();
+    ctx.fillStyle = color;
+
+    const x = cx - w / 2;
+    const y = cy - h / 2;
+    const r = 8;
+
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(x + w * 0.15, y + h * 0.12, w * 0.7, h * 0.22);
+    ctx.fillRect(x + w * 0.15, y + h * 0.62, w * 0.7, h * 0.18);
+
+    ctx.restore();
+  }
+
+  function drawObject(obj) {
+    ctx.save();
+    clearShadow();
+
+    if (obj.type === 'circle') {
+      ctx.fillStyle = CIRCLE_COLOR;
+      ctx.beginPath();
+      ctx.arc(obj.x, obj.y, OBJ_HALF - 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = SQUARE_COLOR;
+      const s = OBJ_SIZE - 4;
+      const sx = obj.x - s / 2;
+      const sy = obj.y - s / 2;
+      const cr = 6;
+      ctx.beginPath();
+      ctx.moveTo(sx + cr, sy);
+      ctx.lineTo(sx + s - cr, sy);
+      ctx.quadraticCurveTo(sx + s, sy, sx + s, sy + cr);
+      ctx.lineTo(sx + s, sy + s - cr);
+      ctx.quadraticCurveTo(sx + s, sy + s, sx + s - cr, sy + s);
+      ctx.lineTo(sx + cr, sy + s);
+      ctx.quadraticCurveTo(sx, sy + s, sx, sy + s - cr);
+      ctx.lineTo(sx, sy + cr);
+      ctx.quadraticCurveTo(sx, sy, sx + cr, sy);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    ctx.save();
+    clearShadow();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.font = 'bold 52px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillStyle = SCORE_COLOR;
+    ctx.fillText(String(score), CANVAS_W / 2, 18);
+    ctx.restore();
+
+    ctx.save();
+    clearShadow();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillStyle = LEFT_CAR_COLOR;
+    ctx.fillText('◀ LEFT', CANVAS_W * 0.25, CANVAS_H - 14);
+    ctx.fillStyle = RIGHT_CAR_COLOR;
+    ctx.fillText('RIGHT ▶', CANVAS_W * 0.75, CANVAS_H - 14);
+    ctx.restore();
+  }
+
+  function drawWaitingOverlay() {
+    ctx.save();
+    clearShadow();
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 42px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillText('2 CARS', CANVAS_W / 2, CANVAS_H * 0.32);
+
+    ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillText('Collect circles · Avoid squares', CANVAS_W / 2, CANVAS_H * 0.42);
+
+    ctx.font = 'bold 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('Tap to Start', CANVAS_W / 2, CANVAS_H * 0.55);
+
+    if (highScore > 0) {
+      ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.fillText('Best: ' + highScore, CANVAS_W / 2, CANVAS_H * 0.62);
+    }
+
+    ctx.restore();
+  }
+
+  function drawGameOverOverlay() {
+    ctx.save();
+    clearShadow();
+    ctx.fillStyle = GO_OVERLAY_COLOR;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = GO_TITLE_COLOR;
+    ctx.font = 'bold 40px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillText('GAME OVER', CANVAS_W / 2, CANVAS_H * 0.34);
+
+    ctx.fillStyle = GO_SCORE_COLOR;
+    ctx.font = 'bold 56px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillText(String(score), CANVAS_W / 2, CANVAS_H * 0.46);
+
+    ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('SCORE', CANVAS_W / 2, CANVAS_H * 0.40);
+
+    if (highScore > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.fillText('Best: ' + highScore, CANVAS_W / 2, CANVAS_H * 0.54);
+    }
+
+    ctx.font = 'bold 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.fillStyle = GO_RESTART_COLOR;
+    ctx.fillText('Tap to Play Again', CANVAS_W / 2, CANVAS_H * 0.64);
+
+    ctx.restore();
+  }
+
+  function drawRedFlash() {
+    if (redFlashTimer <= 0) return;
+    const alpha = 0.45 * (redFlashTimer / RED_FLASH_DURATION);
+    ctx.save();
+    clearShadow();
+    ctx.fillStyle = 'rgba(255, 59, 59, ' + alpha + ')';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    ctx.restore();
+  }
+
+  // ─── Main render ───────────────────────────────────────────────────────────
+  function render() {
+    drawBackground();
+
+    for (let i = 0; i < leftObjects.length; i++) drawObject(leftObjects[i]);
+    for (let i = 0; i < rightObjects.length; i++) drawObject(rightObjects[i]);
+
+    drawCar(leftCar, LEFT_CAR_COLOR, leftPopTimer);
+    drawCar(rightCar, RIGHT_CAR_COLOR, rightPopTimer);
+
+    if (state === 'playing' || state === 'gameover') {
+      drawHUD();
+    }
+
+    drawRedFlash();
+
+    if (state === 'waiting') drawWaitingOverlay();
+    if (state === 'gameover') drawGameOverOverlay();
+  }
+
+  // ─── Game loop ─────────────────────────────────────────────────────────────
+  function gameLoop(timestamp) {
+    if (!lastTimestamp) lastTimestamp = timestamp;
+    const dt = Math.min(timestamp - lastTimestamp, 50);
+    lastTimestamp = timestamp;
+
+    update(dt);
+    updateCars();
+    render();
+
+    requestAnimationFrame(gameLoop);
+  }
+
+  // ─── Input (touch + mouse fallback for desktop testing) ────────────────────
+  function getCanvasX(clientX) {
+    const rect = canvas.getBoundingClientRect();
+    return ((clientX - rect.left) / rect.width) * CANVAS_W;
+  }
+
+  function handleInput(e) {
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    if (clientX === undefined) return;
+
+    if (state === 'waiting') {
+      startPlaying();
+      return;
+    }
+
+    if (state === 'gameover') {
+      startPlaying();
+      return;
+    }
+
+    const x = getCanvasX(clientX);
+    const midpoint = CANVAS_W / 2;
+
+    if (x < midpoint) {
+      leftLane = leftLane === 0 ? 1 : 0;
+      leftCar.targetX = laneCenterX(0, leftLane);
+    } else {
+      rightLane = rightLane === 0 ? 1 : 0;
+      rightCar.targetX = laneCenterX(1, rightLane);
+    }
+  }
+
+  canvas.addEventListener('touchstart', handleInput, { passive: true });
+  canvas.addEventListener('mousedown', handleInput);
+
+  // Prevent scrolling / pinch on iOS
+  document.addEventListener('touchmove', function (e) {
+    e.preventDefault();
+  }, { passive: false });
+
+  document.addEventListener('gesturestart', function (e) {
+    e.preventDefault();
+  });
+
+  // ─── Boot ──────────────────────────────────────────────────────────────────
+  resetGame();
+  requestAnimationFrame(gameLoop);
+})();
+  </script>
+</body>
+</html>
